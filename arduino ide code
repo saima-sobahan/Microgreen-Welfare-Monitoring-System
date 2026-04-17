@@ -1,0 +1,271 @@
+#include <DHT.h>
+#include <LiquidCrystal.h>
+
+
+
+
+// -------------------- LCD --------------------
+LiquidCrystal lcd(7, 8, 9, 10, 11, 12); // RS, E, D4, D5, D6, D7
+
+
+
+
+// -------------------- DHT11 --------------------
+#define DHTPIN 5
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+
+
+
+// -------------------- Soil sensor --------------------
+int soilPin = A1;           // Soil sensor analog pin
+int soilValue;              // % moisture
+
+
+
+
+// Calibrate these according to your sensor
+int dryValue = 1023;        // Raw value for dry soil / air (max reading)
+int wetValue = 300;         // Raw value for wet soil / water (adjust based on testing)
+int moistureThreshold = 30; // % threshold to turn pump ON
+
+
+
+
+// -------------------- Water sensor --------------------
+int waterPin = A3;           // Water sensor digital pin
+bool waterLevel = false;
+
+
+
+
+
+
+// -------------------- Pump relay --------------------
+int relayPin = 6;           // Relay controlling water pump
+String pumpState = "OFF";
+
+
+
+
+// -------------------- Cooling Fan --------------------
+int fanRelayPin = 13;       // Fan relay control pin (IN1 on relay module)
+int tempThreshold = 15;     // Temperature threshold in Celsius
+String fanState = "OFF";
+
+
+
+
+// -------------------- Light Control (LDR + LED) --------------------
+int ldrPin = A2;            // LDR (Light Dependent Resistor) analog pin
+int ledPin = 3;             // LED/Grow light control pin (D3 - PWM capable)
+int lightThreshold = 600;   // LDR threshold (lower = darker, adjust 0-1023)
+int ledBrightness = 0;      // LED brightness (0-255)
+
+
+
+
+// -------------------- Buzzer Alarm --------------------
+int buzzerPin = 4;          // Buzzer pin (D4)
+
+
+
+
+// -------------------- Timing --------------------
+unsigned long lastDHTRead = 0;
+unsigned long dhtInterval = 2000; // Read DHT every 2 seconds (minimum)
+float temperature = 0;
+float humidity = 0;
+
+
+
+
+// -------------------- Display Mode --------------------
+int displayMode = 0;        // 0 = Main, 1 = Details, 2 = Fan Info
+unsigned long lastModeSwitch = 0;
+unsigned long modeSwitchInterval = 4000; // Switch display every 4 seconds
+
+
+
+
+void setup() {
+// LCD
+lcd.begin(16, 2);
+lcd.clear();
+lcd.print("Initializing...");
+ // Pins
+pinMode(soilPin, INPUT);
+pinMode(waterPin, INPUT);
+pinMode(relayPin, OUTPUT);     // Relay for pump
+pinMode(fanRelayPin, OUTPUT);  // Relay for cooling fan
+pinMode(ledPin, OUTPUT);
+pinMode(ldrPin, INPUT);
+pinMode(buzzerPin, OUTPUT);    // Buzzer for water alarm
+ digitalWrite(relayPin, HIGH);     // Pump OFF at start (active LOW)
+digitalWrite(fanRelayPin, HIGH);  // Fan OFF at start (active LOW)
+digitalWrite(buzzerPin, LOW);     // Buzzer OFF at start
+analogWrite(ledPin, 0);           // LED OFF at start
+ // DHT
+dht.begin();
+ // Serial for debugging
+Serial.begin(9600);
+ delay(2000); // Give sensors time to stabilize
+}
+
+
+
+
+void loop() {
+// ----- Read DHT11 (with timing to avoid too-frequent reads) -----
+unsigned long currentMillis = millis();
+if (currentMillis - lastDHTRead >= dhtInterval) {
+  lastDHTRead = currentMillis;
+  float tempReading = dht.readTemperature();   // Celsius
+  float humReading = dht.readHumidity();
+   // Only update if valid readings
+  if (!isnan(tempReading) && !isnan(humReading)) {
+    temperature = tempReading;
+    humidity = humReading;
+  }
+}
+ // ----- Cooling Fan Control -----
+if (temperature > tempThreshold) {  // Changed from >= to >
+  digitalWrite(fanRelayPin, LOW);  // Fan ON (active LOW)
+  fanState = "ON ";
+} else {
+  digitalWrite(fanRelayPin, HIGH); // Fan OFF
+  fanState = "OFF";
+}
+ // ----- Read soil moisture -----
+int rawSoil = analogRead(soilPin);
+delay(10); // Small delay for stable reading
+rawSoil = analogRead(soilPin); // Read twice for stability
+ soilValue = map(rawSoil, dryValue, wetValue, 0, 100);
+soilValue = constrain(soilValue, 0, 100);
+ // ----- Read LDR (Light Sensor) -----
+int ldrValue = analogRead(ldrPin);
+ // Calculate LED brightness based on light level
+if (ldrValue < lightThreshold) {
+  // Darker environment = brighter LED
+  ledBrightness = map(ldrValue, 0, lightThreshold, 255, 100);
+  ledBrightness = constrain(ledBrightness, 100, 255);
+} else {
+  ledBrightness = 0; // Turn off LED when bright enough
+}
+analogWrite(ledPin, ledBrightness);
+ // ----- Read water sensor BEFORE pump operation -----
+// FIXED: Corrected logic - HIGH means water present, LOW means no water
+//int waterReading = digitalRead(waterPin);
+
+
+
+
+ // Water sensor gives HIGH when water is present, LOW when not in water
+int waterRaw = analogRead(waterPin);
+Serial.print(waterRaw);
+
+
+if (waterRaw > 200) {   // adjust after testing
+ waterLevel = true;    // Water available
+} else {
+ waterLevel = false;   // No water
+}
+
+
+ // ----- Pump control logic -----
+// FIXED: Pump ON only when soil is dry AND water is available
+// Added safety check to turn OFF pump immediately if no water
+if (soilValue < moistureThreshold && waterLevel) {
+  digitalWrite(relayPin, LOW);  // Pump ON (active LOW)
+  pumpState = "ON ";
+  delay(10); // Small delay after turning pump ON
+} else {
+  digitalWrite(relayPin, HIGH); // Pump OFF
+  pumpState = "OFF";
+  delay(10); // Small delay after turning pump OFF
+}
+ // ----- Buzzer alarm for empty water tank -----
+// FIXED: Buzzer ON only when no water
+if (!waterLevel) {
+ tone(buzzerPin, 200);  // 200 Hz - very low tone
+} else {
+ noTone(buzzerPin);
+}
+ // ----- Serial debug -----
+Serial.print("Soil Raw: "); Serial.print(rawSoil);
+Serial.print("  Soil %: "); Serial.print(soilValue);
+Serial.print("  Water: "); Serial.print(waterLevel ? "OK" : "EMPTY");
+Serial.print("  Pump: "); Serial.print(pumpState);
+Serial.print("  T: "); Serial.print(temperature);
+Serial.print("  H: "); Serial.print(humidity);
+Serial.print("  Fan: "); Serial.print(fanState);
+Serial.print("  LDR: "); Serial.print(ldrValue);
+Serial.print("  LED: "); Serial.print(ledBrightness);
+Serial.print("  Buzzer: "); Serial.println(!waterLevel ? "ON" : "OFF");
+ // Check if sensor might be disconnected
+if (rawSoil >= 1020) {
+  Serial.println("  WARNING: Soil sensor may be disconnected!");
+}
+ // ----- LCD display with alternating screens -----
+if (currentMillis - lastModeSwitch >= modeSwitchInterval) {
+  lastModeSwitch = currentMillis;
+  displayMode = (displayMode + 1) % 3; // Toggle between 0, 1, 2
+}
+ lcd.clear();
+ if (displayMode == 0) {
+  // Screen 1: Temperature, Humidity, Soil, Pump
+  lcd.setCursor(0, 0);
+  if (temperature == 0 && humidity == 0) {
+    lcd.print("DHT Reading...");
+  } else {
+    lcd.print("T:");
+    lcd.print((int)temperature);
+    lcd.print((char)223); // Degree symbol
+    lcd.print("C H:");
+    lcd.print((int)humidity);
+    lcd.print("%");
+  }
+   // Row 1: Soil + Pump + Water
+  lcd.setCursor(0, 1);
+  lcd.print("S:");
+  lcd.print(soilValue);
+  lcd.print("% P:");
+  lcd.print(pumpState);
+   lcd.setCursor(11, 1);
+  if (waterLevel) {
+    lcd.print("TankOK");
+  } else {
+    lcd.print("Empty!");
+  }
+ } else if (displayMode == 1) {
+  // Screen 2: Light level and LED status
+  lcd.setCursor(0, 0);
+  lcd.print("Light: ");
+  lcd.print(ldrValue);
+   lcd.setCursor(0, 1);
+  lcd.print("LED: ");
+  if (ledBrightness > 0) {
+    int ledPercent = map(ledBrightness, 0, 255, 0, 100);
+    lcd.print(ledPercent);
+    lcd.print("% ON");
+  } else {
+    lcd.print("OFF");
+  }
+ } else {
+  // Screen 3: Temperature and Fan status
+  lcd.setCursor(0, 0);
+  lcd.print("Temp: ");
+  lcd.print((int)temperature);
+  lcd.print((char)223);
+  lcd.print("C");
+   lcd.setCursor(0, 1);
+  lcd.print("Fan: ");
+  lcd.print(fanState);
+  lcd.print(" (>");
+  lcd.print(tempThreshold);
+  lcd.print((char)223);
+  lcd.print("C)");
+}
+ delay(1000);  // Update every 1 second
+}
